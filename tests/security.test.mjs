@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { hexHash } from "../worker/index.js";
+import { readFileSync } from "node:fs";
 
 function fakeDatabase(userId) {
   return {
@@ -187,4 +188,14 @@ test("missing callback rate-limit binding fails closed before D1", async () => {
   });
   assert.equal(res.status, 503);
   assert.equal(dbCalls, 0);
+});
+
+
+test("Worker observability keeps sanitized diagnostics without automatic request URL logs or traces", () => {
+  const config = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
+  assert.equal(config.observability.enabled, true);
+  assert.equal(config.observability.logs.enabled, true);
+  assert.equal(config.observability.logs.invocation_logs, false);
+  assert.equal(config.observability.redact_query_string, true);
+  assert.equal(config.observability.traces.enabled, false);
 });

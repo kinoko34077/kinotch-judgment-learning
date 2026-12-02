@@ -29,7 +29,11 @@
   "observability": {
     "logs": {
       "enabled": true,
-      "invocation_logs": true
+      "invocation_logs": false
+    },
+    "redact_query_string": true,
+    "traces": {
+      "enabled": false
     }
   },
   "secrets": {
