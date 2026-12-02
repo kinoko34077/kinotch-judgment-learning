@@ -162,11 +162,11 @@ async function callback(req, env) {
   const stored = cookieValue(req, FLOW_COOKIE);
   if (!state || !code || !stored || state !== stored || !/^[A-Za-z0-9_-]{40,100}$/.test(state)) return json({ error: "OAuth validation failed" }, 400, { "Set-Cookie": cookie(FLOW_COOKIE, "", 0) });
   const hashed = await hexHash(state);
-  const row = await env.DB.prepare("SELECT verifier FROM oauth_pending WHERE state_hash = ? AND expires_at > ?").bind(hashed, Date.now()).first();
-  await env.DB.prepare("DELETE FROM oauth_pending WHERE state_hash = ?").bind(hashed).run();
-  if (!row) return json({ error: "OAuth state expired or already used" }, 400, { "Set-Cookie": cookie(FLOW_COOKIE, "", 0) });
+  // Consume the state atomically. A competing callback must not obtain its verifier.
+  const row = await env.DB.prepare("DELETE FROM oauth_pending WHERE state_hash = ? RETURNING verifier, expires_at").bind(hashed).first();
+  if (!row || row.expires_at <= Date.now()) return json({ error: "OAuth state expired or already used" }, 400, { "Set-Cookie": cookie(FLOW_COOKIE, "", 0) });
   const response = await fetch("https://github.com/login/oauth/access_token", {
-    method: "POST", headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+    method: "POST", redirect: "manual", headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, code, redirect_uri: origin(env) + "/auth/callback", code_verifier: row.verifier })
   });
   if (!response.ok) return json({ error: "OAuth provider unavailable" }, 502, { "Set-Cookie": cookie(FLOW_COOKIE, "", 0) });
@@ -177,6 +177,7 @@ async function callback(req, env) {
     return json({ error: "OAuth exchange failed", reason }, 401, { "Set-Cookie": cookie(FLOW_COOKIE, "", 0) });
   }
   const who = await fetch("https://api.github.com/user", {
+    redirect: "manual",
     headers: { Authorization: "Bearer " + tokenData.access_token, Accept: "application/vnd.github+json", "User-Agent": "kinotch-judgment-learning", "X-GitHub-Api-Version": "2022-11-28" }
   });
   if (!who.ok) return json({ error: "OAuth identity lookup failed" }, 502, { "Set-Cookie": cookie(FLOW_COOKIE, "", 0) });
