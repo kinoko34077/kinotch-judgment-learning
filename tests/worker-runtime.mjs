@@ -21,6 +21,7 @@ function runLocal(args) {
     "Local Wrangler command failed: " + args.join(" ") + "\n" +
     (result.stderr || "") + "\n" + (result.stdout || "")
   );
+  return result.stdout;
 }
 
 runLocal(["d1", "migrations", "apply", database, "--local", "--config", config]);
@@ -29,6 +30,17 @@ runLocal(["d1", "execute", database, "--local", "--config", config,
     sessionHash + "','" + ownerId + "'," + (Date.now() + 86_400_000) + ")"
 ]);
 
+// Exercise the production consume statement against the existing isolated D1 schema,
+ // without invoking OAuth or contacting a provider.
+const pendingFixture = createHash("sha256").update("synthetic-pending").digest("hex");
+runLocal(["d1", "execute", database, "--local", "--config", config,
+  "--command", "INSERT INTO oauth_pending(state_hash,verifier,expires_at) VALUES ('" +
+    pendingFixture + "','synthetic-verifier',2000)"]);
+const consumeSQL = "DELETE FROM oauth_pending WHERE state_hash = '" + pendingFixture + "' RETURNING verifier, expires_at";
+const consume = () => JSON.parse(runLocal(["d1", "execute", database, "--local", "--config", config,
+  "--command", consumeSQL, "--json"]))[0].results;
+assert.deepEqual(consume(), [{verifier:"synthetic-verifier",expires_at:2000}]);
+assert.deepEqual(consume(), []);
 const child = spawn("npx", ["--yes", "wrangler@4.151.1", "dev", "--local",
   "--ip", "127.0.0.1", "--port", "8798", "--config", config,
   "--var", "OWNER_GITHUB_USER_ID:" + ownerId,
