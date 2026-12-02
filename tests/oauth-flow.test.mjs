@@ -15,6 +15,13 @@ function createDB() {
         bind(...args) {
           return {
             async first() {
+              if (query === "DELETE FROM oauth_pending WHERE state_hash = ? RETURNING verifier, expires_at") {
+                const row = pending.get(args[0]);
+                if (!row) return null;
+                writes++;
+                pending.delete(args[0]);
+                return { verifier: row.verifier, expires_at: row.expires_at };
+              }
               if (query.startsWith("SELECT verifier FROM oauth_pending")) {
                 const row = pending.get(args[0]);
                 return row?.expires_at > args[1] ? { verifier: row.verifier } : null;
@@ -82,6 +89,7 @@ const callbackReq = ({state,code="fixture-code",cookie=true}) =>
 function providerStub(id, seen) {
   return async (url,opts) => {
     seen.push({url:String(url),opts});
+    assert.equal(opts.redirect, "manual", "credential-bearing request must not follow redirects");
     if (String(url)==="https://github.com/login/oauth/access_token") {
       const body=new URLSearchParams(opts.body);
       assert.equal(body.get("client_id"),"unit-client");
@@ -191,3 +199,52 @@ test("missing OAuth runtime binding logs names only and preserves generic 503", 
     }
   }
 });
+
+test("parallel callbacks consume the same state only once before provider access", async () => {
+  const db=createDB(),e=env(db);
+  const {state,challenge}=await begin(e);
+  const seen=[];seen.expectedChallenge=challenge;
+  const original=globalThis.fetch;
+  globalThis.fetch=providerStub(123456,seen);
+  try {
+    const responses=await Promise.all([
+      worker.fetch(callbackReq({state}),e),
+      worker.fetch(callbackReq({state}),e)
+    ]);
+    assert.deepEqual(responses.map(r=>r.status).sort(),[302,400]);
+    assert.equal(seen.length,2,"only the winning callback reaches the two fixed endpoints");
+    assert.equal(db.pending.size,0);
+    assert.equal(db.sessions.size,1);
+  } finally {globalThis.fetch=original;}
+});
+
+for (const hop of ["exchange","identity"]) {
+  for (const status of [301,302,303,307,308]) {
+    test("OAuth rejects "+hop+" redirect "+status+" without a new session", async () => {
+      const db=createDB(),e=env(db);
+      const {state,challenge}=await begin(e);
+      const seen=[];seen.expectedChallenge=challenge;
+      const original=globalThis.fetch;
+      const provider=providerStub(123456,seen);
+      globalThis.fetch=async (url,opts)=>{
+        assert.equal(opts.redirect,"manual");
+        const target=String(url);
+        const expected=hop==="exchange"?"https://github.com/login/oauth/access_token":"https://api.github.com/user";
+        if(target===expected) {
+          seen.push({url:target});
+          return new Response(null,{status,headers:{Location:"https://synthetic.invalid/"}});
+        }
+        return provider(url,opts);
+      };
+      try {
+        const res=await worker.fetch(callbackReq({state}),e);
+        assert.equal(res.status,502);
+        assert.equal(db.sessions.size,0);
+        assert.equal(db.pending.size,0);
+        assert.equal(seen.length,hop==="exchange"?1:2);
+        assert.equal(res.headers.get("Cache-Control"),"no-store");
+        assert.doesNotMatch(await res.text(),/synthetic\.invalid|unit-test-secret|fake-test-token/);
+      } finally {globalThis.fetch=original;}
+    });
+  }
+}
